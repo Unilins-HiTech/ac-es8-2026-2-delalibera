@@ -3,60 +3,79 @@ const cors = require('cors');
 const pool = require('./banco');
 
 const app = express();
+const PORT = process.env.PORT || 3000;
+
+const COLUNAS = 'id, nome, email, nascimento, cep, logradouro, cidade, uf';
 
 app.use(cors());
 app.use(express.json());
-
-const COLUNAS = 'id, nome, email, nascimento';
-
-function dadosValidos(corpo) {
-  const { nome, email, nascimento } = corpo ?? {};
-  return Boolean(nome && email && nascimento);
-}
 
 function idValido(id) {
   return Number.isInteger(id) && id > 0;
 }
 
+function dadosValidos({ nome, email, nascimento }) {
+  return (
+    typeof nome === 'string' &&
+    nome.trim() !== '' &&
+    typeof email === 'string' &&
+    email.trim() !== '' &&
+    typeof nascimento === 'string' &&
+    nascimento.trim() !== ''
+  );
+}
+
+function textoOuNulo(valor) {
+  const texto = String(valor ?? '').trim();
+  return texto === '' ? null : texto;
+}
+
+function lerEndereco(corpo) {
+  const cep = textoOuNulo(corpo.cep);
+  const uf = textoOuNulo(corpo.uf);
+
+  return {
+    cep: cep === null ? null : cep.replace(/\D/g, ''),
+    logradouro: textoOuNulo(corpo.logradouro),
+    cidade: textoOuNulo(corpo.cidade),
+    uf: uf === null ? null : uf.toUpperCase(),
+  };
+}
+
+function enderecoValido({ cep, uf }) {
+  const cepOk = cep === null || /^\d{8}$/.test(cep);
+  const ufOk = uf === null || /^[A-Z]{2}$/.test(uf);
+  return cepOk && ufOk;
+}
+
 function tratarErro(res, erro) {
   console.error(erro);
 
-  if (erro.code === '23505') {
-    return res.status(409).json({ erro: 'Já existe um paciente com este e-mail' });
+  // Violação de UNIQUE (ex.: e-mail duplicado) no PostgreSQL
+  if (erro && erro.code === '23505') {
+    return res.status(409).json({ erro: 'E-mail já cadastrado' });
   }
 
-  res.status(500).json({ erro: 'Erro interno do servidor' });
+  // Formato inválido de dado (ex.: data inválida) no PostgreSQL
+  if (erro && erro.code === '22007') {
+    return res.status(400).json({ erro: 'Data de nascimento inválida' });
+  }
+
+  // Texto excede o tamanho da coluna (ex.: VARCHAR/CHAR) no PostgreSQL
+  if (erro && erro.code === '22001') {
+    return res.status(400).json({ erro: 'Um dos campos de endereço excedeu o tamanho permitido' });
+  }
+
+  return res.status(500).json({ erro: 'Erro interno no servidor' });
 }
 
-// READ (lista) — GET /pacientes
+// READ — GET /pacientes
 app.get('/pacientes', async (req, res) => {
   try {
-    const resultado = await pool.query(`SELECT ${COLUNAS} FROM pacientes ORDER BY id`);
-    res.json(resultado.rows);
-  } catch (erro) {
-    tratarErro(res, erro);
-  }
-});
-
-// READ (um) — GET /pacientes/:id
-app.get('/pacientes/:id', async (req, res) => {
-  const id = Number(req.params.id);
-
-  if (!idValido(id)) {
-    return res.status(400).json({ erro: 'ID inválido' });
-  }
-
-  try {
     const resultado = await pool.query(
-      `SELECT ${COLUNAS} FROM pacientes WHERE id = $1`,
-      [id]
+      `SELECT ${COLUNAS} FROM pacientes ORDER BY id ASC`
     );
-
-    if (resultado.rowCount === 0) {
-      return res.status(404).json({ erro: 'Paciente não encontrado' });
-    }
-
-    res.json(resultado.rows[0]);
+    res.json(resultado.rows);
   } catch (erro) {
     tratarErro(res, erro);
   }
@@ -68,14 +87,21 @@ app.post('/pacientes', async (req, res) => {
     return res.status(400).json({ erro: 'Nome, e-mail e nascimento são obrigatórios' });
   }
 
-  const { nome, email, nascimento } = req.body;
+  const nome = req.body.nome.trim();
+  const email = req.body.email.trim();
+  const nascimento = req.body.nascimento.trim();
+  const endereco = lerEndereco(req.body);
+
+  if (!enderecoValido(endereco)) {
+    return res.status(400).json({ erro: 'CEP deve ter 8 dígitos e UF deve ter 2 letras' });
+  }
 
   try {
     const resultado = await pool.query(
-      `INSERT INTO pacientes (nome, email, nascimento)
-       VALUES ($1, $2, $3)
+      `INSERT INTO pacientes (nome, email, nascimento, cep, logradouro, cidade, uf)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING ${COLUNAS}`,
-      [nome, email, nascimento]
+      [nome, email, nascimento, endereco.cep, endereco.logradouro, endereco.cidade, endereco.uf]
     );
 
     res.status(201).json(resultado.rows[0]);
@@ -96,15 +122,28 @@ app.put('/pacientes/:id', async (req, res) => {
     return res.status(400).json({ erro: 'Nome, e-mail e nascimento são obrigatórios' });
   }
 
-  const { nome, email, nascimento } = req.body;
+  const nome = req.body.nome.trim();
+  const email = req.body.email.trim();
+  const nascimento = req.body.nascimento.trim();
+  const endereco = lerEndereco(req.body);
+
+  if (!enderecoValido(endereco)) {
+    return res.status(400).json({ erro: 'CEP deve ter 8 dígitos e UF deve ter 2 letras' });
+  }
 
   try {
     const resultado = await pool.query(
       `UPDATE pacientes
-          SET nome = $1, email = $2, nascimento = $3
-        WHERE id = $4
+          SET nome = $1,
+              email = $2,
+              nascimento = $3,
+              cep = $4,
+              logradouro = $5,
+              cidade = $6,
+              uf = $7
+        WHERE id = $8
         RETURNING ${COLUNAS}`,
-      [nome, email, nascimento, id]
+      [nome, email, nascimento, endereco.cep, endereco.logradouro, endereco.cidade, endereco.uf, id]
     );
 
     if (resultado.rowCount === 0) {
@@ -126,7 +165,10 @@ app.delete('/pacientes/:id', async (req, res) => {
   }
 
   try {
-    const resultado = await pool.query('DELETE FROM pacientes WHERE id = $1', [id]);
+    const resultado = await pool.query(
+      'DELETE FROM pacientes WHERE id = $1 RETURNING id',
+      [id]
+    );
 
     if (resultado.rowCount === 0) {
       return res.status(404).json({ erro: 'Paciente não encontrado' });
@@ -138,8 +180,6 @@ app.delete('/pacientes/:id', async (req, res) => {
   }
 });
 
-const PORTA = process.env.PORT || 3000;
-
-app.listen(PORTA, () => {
-  console.log(`Servidor rodando na porta ${PORTA}`);
+app.listen(PORT, () => {
+  console.log(`Servidor rodando na porta ${PORT}`);
 });
