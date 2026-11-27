@@ -1,96 +1,145 @@
 const express = require('express');
 const cors = require('cors');
+const pool = require('./banco');
+
 const app = express();
 
-// Middlewares
-app.use(cors()); // Libera o acesso do frontend
-app.use(express.json()); // Converte o body JSON em objeto
+app.use(cors());
+app.use(express.json());
 
-// "Banco de dados" em memória
-const pacientes = [
-  { id: 1, nome: 'Maria Silva', email: 'maria.silva@email.com', nascimento: '1990-04-12' },
-  { id: 2, nome: 'João Pereira', email: 'joao.pereira@email.com', nascimento: '1985-11-30' },
-  { id: 3, nome: 'Ana Costa', email: 'ana.costa@email.com', nascimento: '2001-07-08' }
-];
-let proximoId = 4;
+const COLUNAS = 'id, nome, email, nascimento';
 
-// Rota Adicional: Total de pacientes (deve vir ANTES de /:id)
-app.get('/pacientes/total', (req, res) => {
-  res.json({ total: pacientes.length });
-});
+function dadosValidos(corpo) {
+  const { nome, email, nascimento } = corpo ?? {};
+  return Boolean(nome && email && nascimento);
+}
 
-// READ (lista com filtro opcional) - GET /pacientes
-app.get('/pacientes', (req, res) => {
-  const nomeQuery = req.query.nome;
-  if (nomeQuery) {
-    const filtrados = pacientes.filter(p => p.nome.toLowerCase().includes(nomeQuery.toLowerCase()));
-    return res.json(filtrados);
+function idValido(id) {
+  return Number.isInteger(id) && id > 0;
+}
+
+function tratarErro(res, erro) {
+  console.error(erro);
+
+  if (erro.code === '23505') {
+    return res.status(409).json({ erro: 'Já existe um paciente com este e-mail' });
   }
-  res.json(pacientes);
+
+  res.status(500).json({ erro: 'Erro interno do servidor' });
+}
+
+// READ (lista) — GET /pacientes
+app.get('/pacientes', async (req, res) => {
+  try {
+    const resultado = await pool.query(`SELECT ${COLUNAS} FROM pacientes ORDER BY id`);
+    res.json(resultado.rows);
+  } catch (erro) {
+    tratarErro(res, erro);
+  }
 });
 
-// READ (um) - GET /pacientes/:id
-app.get('/pacientes/:id', (req, res) => {
+// READ (um) — GET /pacientes/:id
+app.get('/pacientes/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const paciente = pacientes.find((p) => p.id === id);
-  if (!paciente) {
-    return res.status(404).json({ erro: 'Paciente não encontrado' });
+
+  if (!idValido(id)) {
+    return res.status(400).json({ erro: 'ID inválido' });
   }
-  res.json(paciente);
+
+  try {
+    const resultado = await pool.query(
+      `SELECT ${COLUNAS} FROM pacientes WHERE id = $1`,
+      [id]
+    );
+
+    if (resultado.rowCount === 0) {
+      return res.status(404).json({ erro: 'Paciente não encontrado' });
+    }
+
+    res.json(resultado.rows[0]);
+  } catch (erro) {
+    tratarErro(res, erro);
+  }
 });
 
-// CREATE - POST /pacientes
-app.post('/pacientes', (req, res) => {
-  const { nome, email, nascimento } = req.body ?? {};
-  
-  if (!nome || !email || !nascimento) {
+// CREATE — POST /pacientes
+app.post('/pacientes', async (req, res) => {
+  if (!dadosValidos(req.body)) {
     return res.status(400).json({ erro: 'Nome, e-mail e nascimento são obrigatórios' });
   }
 
-  const emailExiste = pacientes.find((p) => p.email === email);
-  if (emailExiste) {
-    return res.status(409).json({ erro: 'E-mail já cadastrado' });
-  }
+  const { nome, email, nascimento } = req.body;
 
-  const novoPaciente = { id: proximoId++, nome, email, nascimento };
-  pacientes.push(novoPaciente);
-  res.status(201).json(novoPaciente);
+  try {
+    const resultado = await pool.query(
+      `INSERT INTO pacientes (nome, email, nascimento)
+       VALUES ($1, $2, $3)
+       RETURNING ${COLUNAS}`,
+      [nome, email, nascimento]
+    );
+
+    res.status(201).json(resultado.rows[0]);
+  } catch (erro) {
+    tratarErro(res, erro);
+  }
 });
 
-// UPDATE - PUT /pacientes/:id
-app.put('/pacientes/:id', (req, res) => {
+// UPDATE — PUT /pacientes/:id
+app.put('/pacientes/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const paciente = pacientes.find((p) => p.id === id);
-  
-  if (!paciente) {
-    return res.status(404).json({ erro: 'Paciente não encontrado' });
+
+  if (!idValido(id)) {
+    return res.status(400).json({ erro: 'ID inválido' });
   }
-  
-  const { nome, email, nascimento } = req.body ?? {};
-  if (!nome || !email || !nascimento) {
+
+  if (!dadosValidos(req.body)) {
     return res.status(400).json({ erro: 'Nome, e-mail e nascimento são obrigatórios' });
   }
-  
-  paciente.nome = nome;
-  paciente.email = email;
-  paciente.nascimento = nascimento;
-  res.json(paciente);
+
+  const { nome, email, nascimento } = req.body;
+
+  try {
+    const resultado = await pool.query(
+      `UPDATE pacientes
+          SET nome = $1, email = $2, nascimento = $3
+        WHERE id = $4
+        RETURNING ${COLUNAS}`,
+      [nome, email, nascimento, id]
+    );
+
+    if (resultado.rowCount === 0) {
+      return res.status(404).json({ erro: 'Paciente não encontrado' });
+    }
+
+    res.json(resultado.rows[0]);
+  } catch (erro) {
+    tratarErro(res, erro);
+  }
 });
 
-// DELETE - DELETE /pacientes/:id
-app.delete('/pacientes/:id', (req, res) => {
+// DELETE — DELETE /pacientes/:id
+app.delete('/pacientes/:id', async (req, res) => {
   const id = Number(req.params.id);
-  const indice = pacientes.findIndex((p) => p.id === id);
-  
-  if (indice === -1) {
-    return res.status(404).json({ erro: 'Paciente não encontrado' });
+
+  if (!idValido(id)) {
+    return res.status(400).json({ erro: 'ID inválido' });
   }
-  
-  pacientes.splice(indice, 1);
-  res.status(204).send();
+
+  try {
+    const resultado = await pool.query('DELETE FROM pacientes WHERE id = $1', [id]);
+
+    if (resultado.rowCount === 0) {
+      return res.status(404).json({ erro: 'Paciente não encontrado' });
+    }
+
+    res.status(204).send();
+  } catch (erro) {
+    tratarErro(res, erro);
+  }
 });
 
 const PORTA = process.env.PORT || 3000;
+
 app.listen(PORTA, () => {
   console.log(`Servidor rodando na porta ${PORTA}`);
 });
