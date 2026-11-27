@@ -138,3 +138,5 @@ formulario.addEventListener('submit', async (event) => {
 botaoCancelar.addEventListener('click', limparFormulario);
 
 listarPacientes();
+
+const URL_API = 'https://ac-es8-2026-2-delalibera.onrender.com/pacientes';
