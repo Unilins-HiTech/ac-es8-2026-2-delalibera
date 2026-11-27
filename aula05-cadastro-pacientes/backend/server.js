@@ -1,6 +1,11 @@
 const express = require('express');
 const cors = require('cors');
 const pool = require('./banco');
+const {
+  notificarNovoPaciente,
+  notificarPacienteAtualizado,
+  notificarPacienteExcluido,
+} = require('./telegram');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -51,17 +56,14 @@ function enderecoValido({ cep, uf }) {
 function tratarErro(res, erro) {
   console.error(erro);
 
-  // Violação de UNIQUE (ex.: e-mail duplicado) no PostgreSQL
   if (erro && erro.code === '23505') {
     return res.status(409).json({ erro: 'E-mail já cadastrado' });
   }
 
-  // Formato inválido de dado (ex.: data inválida) no PostgreSQL
   if (erro && erro.code === '22007') {
     return res.status(400).json({ erro: 'Data de nascimento inválida' });
   }
 
-  // Texto excede o tamanho da coluna (ex.: VARCHAR/CHAR) no PostgreSQL
   if (erro && erro.code === '22001') {
     return res.status(400).json({ erro: 'Um dos campos de endereço excedeu o tamanho permitido' });
   }
@@ -104,7 +106,10 @@ app.post('/pacientes', async (req, res) => {
       [nome, email, nascimento, endereco.cep, endereco.logradouro, endereco.cidade, endereco.uf]
     );
 
-    res.status(201).json(resultado.rows[0]);
+    const pacienteCriado = resultado.rows[0];
+    await notificarNovoPaciente(pacienteCriado);
+
+    res.status(201).json(pacienteCriado);
   } catch (erro) {
     tratarErro(res, erro);
   }
@@ -150,7 +155,10 @@ app.put('/pacientes/:id', async (req, res) => {
       return res.status(404).json({ erro: 'Paciente não encontrado' });
     }
 
-    res.json(resultado.rows[0]);
+    const pacienteAtualizado = resultado.rows[0];
+    await notificarPacienteAtualizado(pacienteAtualizado);
+
+    res.json(pacienteAtualizado);
   } catch (erro) {
     tratarErro(res, erro);
   }
@@ -173,6 +181,8 @@ app.delete('/pacientes/:id', async (req, res) => {
     if (resultado.rowCount === 0) {
       return res.status(404).json({ erro: 'Paciente não encontrado' });
     }
+
+    await notificarPacienteExcluido(id);
 
     res.status(204).send();
   } catch (erro) {
