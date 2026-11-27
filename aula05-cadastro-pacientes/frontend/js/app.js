@@ -1,5 +1,3 @@
-const URL_API = 'http://localhost:3000/pacientes';
-
 const formulario = document.getElementById('form-paciente');
 const tabela = document.getElementById('tabela-pacientes');
 const mensagem = document.getElementById('mensagem');
@@ -137,6 +135,6 @@ formulario.addEventListener('submit', async (event) => {
 
 botaoCancelar.addEventListener('click', limparFormulario);
 
-listarPacientes();
-
 const URL_API = 'https://ac-es8-2026-2-delalibera.onrender.com/pacientes';
+
+listarPacientes();
